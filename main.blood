@@ -24,18 +24,23 @@ fn is_file(path: str) -> bool needs { std.sys.Fs } {
     try { std.sys.Fs.lstat(path)?.kind is .File } catch { _ => false }
 }
 
-fn scan_file(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
-    let text = try {
-        std.sys.Fs.read_text(path)?
-    } catch {
-        _ => return
+// --- helpers ---
+
+fn find_func_starts(lines: Vec<str>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..lines.len() {
+        let l = lines[i].trim().clone()
+        if l.starts_with("fn ") || l.starts_with("def ") || l.starts_with("function ")
+            || l.starts_with("func ") || l.starts_with("sub ") || l.starts_with("proc ") {
+            out.push(i)
+        }
     }
-    let lines = text.lines()
-    // collect variable names declared as Map/Set (for O(1) contains exclusion)
+    out
+}
+
+fn collect_vars(lines: Vec<str>) -> (Set<str>, Set<str>) {
     let mapset_vars: Set<str> = Set.new()
-    // type tracking: which variables are strings vs collections
     let str_vars: Set<str> = Set.new()
-    let coll_vars: Set<str> = Set.new()
     for mi in 0..lines.len() {
         let ml = lines[mi].trim().clone()
         if !ml.starts_with("let ") { continue }
@@ -48,15 +53,10 @@ fn scan_file(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
         let vnlen = vname.len()
         if vnlen > 0 {
             let last = vname.byte(vnlen - 1)
-            if last == 58 || last == 61 {
-                vname = vname[0..vnlen - 1].clone()
-            }
+            if last == 58 || last == 61 { vname = vname[0..vnlen - 1].clone() }
         }
-        if vname.len() > 0 {
-            mapset_vars.insert(vname)
-        }
+        if vname.len() > 0 { mapset_vars.insert(vname) }
     }
-    // type tracking: classify variables as string or collection
     for ti in 0..lines.len() {
         let tl = lines[ti].trim().clone()
         if !tl.starts_with("let ") { continue }
@@ -71,10 +71,11 @@ fn scan_file(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
         }
         if tvname.len() == 0 { continue }
         if tl.contains(": str") || tl.contains("= \"") || tl.contains("= '") { str_vars.insert(tvname.clone()) }
-        if tl.contains(": Vec") || tl.contains(": Map") || tl.contains(": Set") || tl.contains(": OrderedMap")
-            || tl.contains(" = [") { coll_vars.insert(tvname.clone()) }
     }
-    // long file
+    (mapset_vars, str_vars)
+}
+
+fn check_long_file(path: str, lines: Vec<str>, mut findings: Vec<Finding>) {
     if lines.len() > MAX_FILE_LINES {
         findings.push(Finding {
             id: "${path}:long_file:1",
@@ -87,7 +88,9 @@ fn scan_file(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
             snippet: lines[0].trim().clone(),
         })
     }
-    // deep nesting
+}
+
+fn check_deep_nesting(path: str, lines: Vec<str>, mut findings: Vec<Finding>) {
     let maxnest: u64 = 0
     let maxline: u64 = 1
     for i in 0..lines.len() {
@@ -112,15 +115,9 @@ fn scan_file(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
             snippet: lines[maxline - 1].trim().clone(),
         })
     }
-    // long functions: find def-like lines and measure their span
-    let func_starts: Vec<u64> = []
-    for i in 0..lines.len() {
-        let l = lines[i].trim().clone()
-        if l.starts_with("fn ") || l.starts_with("def ") || l.starts_with("function ")
-            || l.starts_with("func ") || l.starts_with("sub ") || l.starts_with("proc ") {
-            func_starts.push(i)
-        }
-    }
+}
+
+fn check_functions(path: str, lines: Vec<str>, func_starts: Vec<u64>, mut findings: Vec<Finding>) {
     for k in 0..func_starts.len() {
         let start = func_starts[k]
         let end = if k + 1 < func_starts.len() { func_starts[k + 1] } else { lines.len() }
@@ -137,7 +134,7 @@ fn scan_file(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
                 snippet: lines[start].trim().clone(),
             })
         }
-        // cyclomatic complexity: count decision points in the function
+        // cyclomatic complexity
         let cc: u64 = 1
         for i in start..end {
             let l = lines[i].clone()
@@ -160,9 +157,42 @@ fn scan_file(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
                 snippet: lines[start].trim().clone(),
             })
         }
+        // cognitive complexity
+        let base_indent: u64 = 0
+        let first_line = lines[start].clone()
+        for c in first_line.chars() { if c == 32 { base_indent += 1 } else if c == 9 { base_indent += 4 } else { break } }
+        let base_level = base_indent / 4
+        let cog: u64 = 0
+        for i in start..end {
+            let l = lines[i].clone()
+            let triml = l.trim().clone()
+            let indent: u64 = 0
+            for c in l.chars() { if c == 32 { indent += 1 } else if c == 9 { indent += 4 } else { break } }
+            let level = if indent / 4 > base_level { indent / 4 - base_level } else { 0 }
+            if triml.starts_with("if ") || triml.starts_with("elif ") || triml.starts_with("else if ")
+                || triml.starts_with("while ") || triml.starts_with("for ") || triml.starts_with("foreach ")
+                || triml.starts_with("match ") || triml.starts_with("switch ") || triml.starts_with("case ")
+                || triml.starts_with("catch ") || triml.starts_with("except ") {
+                cog += 1 + level
+            }
+            if triml.contains("&&") || triml.contains("||") { cog += 1 }
+        }
+        if cog > 15 {
+            findings.push(Finding {
+                id: "${path}:high_cognitive_complexity:${start + 1}",
+                file: path.clone(),
+                kind: "high_cognitive_complexity",
+                severity: "high",
+                detail: "cognitive complexity $cog (limit 15)",
+                suggestion: "Reduce nesting and split decision paths.",
+                line: start + 1,
+                snippet: lines[start].trim().clone(),
+            })
+        }
     }
+}
 
-    // time complexity: detect nested loops (potential O(n^2))
+fn check_nested_loops(path: str, lines: Vec<str>, func_starts: Vec<u64>, mut findings: Vec<Finding>) {
     let nl_reported: Set<u64> = Set.new()
     for k in 0..func_starts.len() {
         let start = func_starts[k]
@@ -199,8 +229,9 @@ fn scan_file(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
             }
         }
     }
+}
 
-    // time complexity: linear search inside a loop (potential O(n^2) or O(n*m))
+fn check_linear_search(path: str, lines: Vec<str>, func_starts: Vec<u64>, mapset_vars: Set<str>, str_vars: Set<str>, mut findings: Vec<Finding>) {
     let ls_reported: Set<u64> = Set.new()
     for k in 0..func_starts.len() {
         let start = func_starts[k]
@@ -258,8 +289,9 @@ fn scan_file(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
             }
         }
     }
+}
 
-    // time complexity: sort inside a loop (potential O(n^2 log n))
+fn check_sort_in_loop(path: str, lines: Vec<str>, func_starts: Vec<u64>, mut findings: Vec<Finding>) {
     let sort_reported: Set<u64> = Set.new()
     for k in 0..func_starts.len() {
         let start = func_starts[k]
@@ -278,7 +310,7 @@ fn scan_file(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
                 for c in lj.chars() { if c == 32 { indj += 1 } else if c == 9 { indj += 4 } else { break } }
                 if indj <= indi { break }
                 if trimj.contains(".sort(") || trimj.contains(".sort_by(") || trimj.contains(" sort(")
-                    || trimj.contains("sorted(") { 
+                    || trimj.contains("sorted(") {
                     if !sort_reported.contains(j + 1) {
                         sort_reported.insert(j + 1)
                         findings.push(Finding {
@@ -296,8 +328,9 @@ fn scan_file(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
             }
         }
     }
+}
 
-    // time complexity: string concatenation in a loop (potential O(n^2))
+fn check_string_concat(path: str, lines: Vec<str>, func_starts: Vec<u64>, mut findings: Vec<Finding>) {
     let sc_reported: Set<u64> = Set.new()
     for k in 0..func_starts.len() {
         let start = func_starts[k]
@@ -333,8 +366,9 @@ fn scan_file(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
             }
         }
     }
+}
 
-    // time complexity: explicit linear search loop (for x in coll { if x == y })
+fn check_linear_search_loop(path: str, lines: Vec<str>, func_starts: Vec<u64>, mut findings: Vec<Finding>) {
     let lsl_reported: Set<u64> = Set.new()
     for k in 0..func_starts.len() {
         let start = func_starts[k]
@@ -345,7 +379,6 @@ fn scan_file(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
             if !(trimi.starts_with("for ") || trimi.starts_with("while ") || trimi.starts_with("foreach ")) { continue }
             let indi: u64 = 0
             for c in li.chars() { if c == 32 { indi += 1 } else if c == 9 { indi += 4 } else { break } }
-            // extract loop variable name for for-loops
             let loopvar: str = ""
             if trimi.starts_with("for ") {
                 let rest = trimi[4..].trim().clone()
@@ -359,16 +392,13 @@ fn scan_file(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
                 let indj: u64 = 0
                 for c in lj.chars() { if c == 32 { indj += 1 } else if c == 9 { indj += 4 } else { break } }
                 if indj <= indi { break }
-                // inner loop?
                 if trimj.starts_with("for ") || trimj.starts_with("while ") || trimj.starts_with("foreach ") {
-                    // check if this inner loop's body has equality with loopvar (of outer) or itself
                     let inner_var: str = ""
                     if trimj.starts_with("for ") {
                         let r2 = trimj[4..].trim().clone()
                         let t2 = r2.split(" ")
                         inner_var = t2.get_cloned(0) ?? ""
                     }
-                    // scan inner body
                     let inner_ind = indj
                     let has_eq = false
                     if inner_var.len() > 0 && (trimj.contains("${inner_var} ==") || trimj.contains("== ${inner_var}"))
@@ -404,63 +434,22 @@ fn scan_file(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
             }
         }
     }
+}
 
-    // cognitive complexity: weighted nesting (SonarSource-style)
+fn check_recursion(path: str, lines: Vec<str>, func_starts: Vec<u64>, mut findings: Vec<Finding>) {
     for k in 0..func_starts.len() {
         let start = func_starts[k]
         let end = if k + 1 < func_starts.len() { func_starts[k + 1] } else { lines.len() }
-        let base_indent: u64 = 0
-        let first_line = lines[start].clone()
-        for c in first_line.chars() { if c == 32 { base_indent += 1 } else if c == 9 { base_indent += 4 } else { break } }
-        let base_level = base_indent / 4
-        let cog: u64 = 0
-        for i in start..end {
-            let l = lines[i].clone()
-            let triml = l.trim().clone()
-            let indent: u64 = 0
-            for c in l.chars() { if c == 32 { indent += 1 } else if c == 9 { indent += 4 } else { break } }
-            let level = if indent / 4 > base_level { indent / 4 - base_level } else { 0 }
-            if triml.starts_with("if ") || triml.starts_with("elif ") || triml.starts_with("else if ")
-                || triml.starts_with("while ") || triml.starts_with("for ") || triml.starts_with("foreach ")
-                || triml.starts_with("match ") || triml.starts_with("switch ") || triml.starts_with("case ")
-                || triml.starts_with("catch ") || triml.starts_with("except ") {
-                cog += 1 + level
-            }
-            if triml.contains("&&") || triml.contains("||") { cog += 1 }
-        }
-        if cog > 15 {
-            findings.push(Finding {
-                id: "${path}:high_cognitive_complexity:${start + 1}",
-                file: path.clone(),
-                kind: "high_cognitive_complexity",
-                severity: "high",
-                detail: "cognitive complexity $cog (limit 15)",
-                suggestion: "Reduce nesting and split decision paths.",
-                line: start + 1,
-                snippet: lines[start].trim().clone(),
-            })
-        }
-    }
-
-    // recursion: function calling itself
-    for k in 0..func_starts.len() {
-        let start = func_starts[k]
-        let end = if k + 1 < func_starts.len() { func_starts[k + 1] } else { lines.len() }
-        // extract function name
         let fline = lines[start].trim().clone()
         let fname: str = ""
-        // find name after fn/def/function/func/sub/proc
         let prefixes = ["fn ", "def ", "function ", "func ", "sub ", "proc "]
         for pf in prefixes {
             if fline.starts_with(pf) {
                 let rest = fline[pf.len()..].trim().clone()
-                // read identifier
-                // rebuild name using split
                 let toks = rest.split(" (")
                 let first = toks.get_cloned(0) ?? ""
                 let toks2 = first.split("<")
                 fname = toks2.get_cloned(0) ?? ""
-                // strip trailing colon/generic
                 let fl = fname.len()
                 if fl > 0 {
                     let last = fname.byte(fl - 1)
@@ -469,13 +458,11 @@ fn scan_file(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
             }
         }
         if fname.len() == 0 { continue }
-        // check if body calls itself
         let callpat = "${fname}("
         let is_rec = false
         for i in start..end {
-            let l = lines[i].clone()
-            // skip the definition line itself
             if i == start { continue }
+            let l = lines[i].clone()
             if l.contains(callpat) { is_rec = true }
         }
         if is_rec {
@@ -491,8 +478,9 @@ fn scan_file(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
             })
         }
     }
+}
 
-    // repeated blocks
+fn check_repeated_blocks(path: str, lines: Vec<str>, mut findings: Vec<Finding>) {
     if lines.len() >= DUP_WINDOW {
         let counts: Map<str, u64> = Map.new()
         for i in 0..(lines.len() - DUP_WINDOW + 1) {
@@ -504,7 +492,6 @@ fn scan_file(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
             let prev = match counts.lookup(key.clone()) { .Some(v) => v, .None => 0 }
             counts.insert(key, prev + 1)
         }
-        // report any window seen more than once
         let reported = false
         counts.for_each(|k, v| {
             if v >= 2 && !reported {
@@ -522,6 +509,27 @@ fn scan_file(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
             }
         })
     }
+}
+
+fn scan_file(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
+    let text = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        _ => return
+    }
+    let lines = text.lines()
+    let (mapset_vars, str_vars) = collect_vars(lines)
+    let func_starts = find_func_starts(lines)
+    check_long_file(path, lines.clone(), mut findings)
+    check_deep_nesting(path, lines.clone(), mut findings)
+    check_functions(path, lines.clone(), func_starts.clone(), mut findings)
+    check_nested_loops(path, lines.clone(), func_starts.clone(), mut findings)
+    check_linear_search(path, lines.clone(), func_starts.clone(), mapset_vars.clone(), str_vars.clone(), mut findings)
+    check_sort_in_loop(path, lines.clone(), func_starts.clone(), mut findings)
+    check_string_concat(path, lines.clone(), func_starts.clone(), mut findings)
+    check_linear_search_loop(path, lines.clone(), func_starts.clone(), mut findings)
+    check_recursion(path, lines.clone(), func_starts.clone(), mut findings)
+    check_repeated_blocks(path, lines, mut findings)
 }
 
 fn scan_path(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
