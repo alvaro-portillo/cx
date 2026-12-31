@@ -9,6 +9,9 @@ struct Finding {
     suggestion: str,
     line: u64,
     severity: str,
+    confidence: str,
+    function: str,
+    dependents: u64,
     snippet: str,
 }
 
@@ -75,13 +78,16 @@ fn collect_vars(lines: Vec<str>) -> (Set<str>, Set<str>) {
     (mapset_vars, str_vars)
 }
 
-fn check_long_file(path: str, lines: Vec<str>, mut findings: Vec<Finding>) {
+fn check_long_file(path: str, dependents: u64, lines: Vec<str>, mut findings: Vec<Finding>) {
     if lines.len() > MAX_FILE_LINES {
         findings.push(Finding {
             id: "${path}:long_file:1",
             file: path.clone(),
             kind: "long_file",
             severity: "medium",
+            confidence: "high",
+            function: "0",
+            dependents: dependents,
             detail: "${lines.len()} lines (limit $MAX_FILE_LINES)",
             suggestion: "Split into smaller modules or files.",
             line: 1,
@@ -90,7 +96,7 @@ fn check_long_file(path: str, lines: Vec<str>, mut findings: Vec<Finding>) {
     }
 }
 
-fn check_deep_nesting(path: str, lines: Vec<str>, mut findings: Vec<Finding>) {
+fn check_deep_nesting(path: str, dependents: u64, lines: Vec<str>, mut findings: Vec<Finding>) {
     let maxnest: u64 = 0
     let maxline: u64 = 1
     for i in 0..lines.len() {
@@ -109,6 +115,9 @@ fn check_deep_nesting(path: str, lines: Vec<str>, mut findings: Vec<Finding>) {
             file: path.clone(),
             kind: "deep_nesting",
             severity: "medium",
+            confidence: "high",
+            function: "0",
+            dependents: dependents,
             detail: "nesting level $maxnest (limit $MAX_NEST)",
             suggestion: "Extract the inner block into a helper function.",
             line: maxline,
@@ -117,7 +126,7 @@ fn check_deep_nesting(path: str, lines: Vec<str>, mut findings: Vec<Finding>) {
     }
 }
 
-fn check_functions(path: str, lines: Vec<str>, func_starts: Vec<u64>, mut findings: Vec<Finding>) {
+fn check_functions(path: str, dependents: u64, lines: Vec<str>, func_starts: Vec<u64>, mut findings: Vec<Finding>) {
     for k in 0..func_starts.len() {
         let start = func_starts[k]
         let end = if k + 1 < func_starts.len() { func_starts[k + 1] } else { lines.len() }
@@ -128,6 +137,9 @@ fn check_functions(path: str, lines: Vec<str>, func_starts: Vec<u64>, mut findin
                 file: path.clone(),
                 kind: "long_function",
                 severity: "medium",
+                confidence: "high",
+                function: "${start + 1}",
+                dependents: dependents,
                 detail: "function spans $span lines (limit 60)",
                 suggestion: "Break it into smaller functions.",
                 line: start + 1,
@@ -151,6 +163,9 @@ fn check_functions(path: str, lines: Vec<str>, func_starts: Vec<u64>, mut findin
                 file: path.clone(),
                 kind: "high_complexity",
                 severity: "high",
+                confidence: "medium",
+                function: "${start + 1}",
+                dependents: dependents,
                 detail: "cyclomatic complexity $cc (limit 10)",
                 suggestion: "Split decision paths into smaller functions.",
                 line: start + 1,
@@ -183,6 +198,9 @@ fn check_functions(path: str, lines: Vec<str>, func_starts: Vec<u64>, mut findin
                 file: path.clone(),
                 kind: "high_cognitive_complexity",
                 severity: "high",
+                confidence: "medium",
+                function: "${start + 1}",
+                dependents: dependents,
                 detail: "cognitive complexity $cog (limit 15)",
                 suggestion: "Reduce nesting and split decision paths.",
                 line: start + 1,
@@ -192,7 +210,7 @@ fn check_functions(path: str, lines: Vec<str>, func_starts: Vec<u64>, mut findin
     }
 }
 
-fn check_nested_loops(path: str, lines: Vec<str>, func_starts: Vec<u64>, mut findings: Vec<Finding>) {
+fn check_nested_loops(path: str, dependents: u64, lines: Vec<str>, func_starts: Vec<u64>, mut findings: Vec<Finding>) {
     let nl_reported: Set<u64> = Set.new()
     for k in 0..func_starts.len() {
         let start = func_starts[k]
@@ -218,6 +236,9 @@ fn check_nested_loops(path: str, lines: Vec<str>, func_starts: Vec<u64>, mut fin
                             file: path.clone(),
                             kind: "nested_loops",
                             severity: "high",
+                            confidence: "medium",
+                            function: "${start + 1}",
+                            dependents: dependents,
                             detail: "loop inside loop (potential O(n^2))",
                             suggestion: "Use a hash map or sort to reduce to O(n log n).",
                             line: i + 1,
@@ -231,7 +252,7 @@ fn check_nested_loops(path: str, lines: Vec<str>, func_starts: Vec<u64>, mut fin
     }
 }
 
-fn check_linear_search(path: str, lines: Vec<str>, func_starts: Vec<u64>, mapset_vars: Set<str>, str_vars: Set<str>, mut findings: Vec<Finding>) {
+fn check_linear_search(path: str, dependents: u64, lines: Vec<str>, func_starts: Vec<u64>, mapset_vars: Set<str>, str_vars: Set<str>, mut findings: Vec<Finding>) {
     let ls_reported: Set<u64> = Set.new()
     for k in 0..func_starts.len() {
         let start = func_starts[k]
@@ -279,6 +300,9 @@ fn check_linear_search(path: str, lines: Vec<str>, func_starts: Vec<u64>, mapset
                             file: path.clone(),
                             kind: "linear_search_in_loop",
                             severity: "medium",
+                            confidence: "medium",
+                            function: "${start + 1}",
+                            dependents: dependents,
                             detail: "linear search inside loop (potential O(n^2))",
                             suggestion: "Use a hash map or set for O(1) lookup.",
                             line: j + 1,
@@ -291,7 +315,7 @@ fn check_linear_search(path: str, lines: Vec<str>, func_starts: Vec<u64>, mapset
     }
 }
 
-fn check_sort_in_loop(path: str, lines: Vec<str>, func_starts: Vec<u64>, mut findings: Vec<Finding>) {
+fn check_sort_in_loop(path: str, dependents: u64, lines: Vec<str>, func_starts: Vec<u64>, mut findings: Vec<Finding>) {
     let sort_reported: Set<u64> = Set.new()
     for k in 0..func_starts.len() {
         let start = func_starts[k]
@@ -318,6 +342,9 @@ fn check_sort_in_loop(path: str, lines: Vec<str>, func_starts: Vec<u64>, mut fin
                             file: path.clone(),
                             kind: "sort_in_loop",
                             severity: "medium",
+                            confidence: "medium",
+                            function: "${start + 1}",
+                            dependents: dependents,
                             detail: "sorting inside loop (potential O(n^2 log n))",
                             suggestion: "Move the sort outside the loop or pre-sort once.",
                             line: j + 1,
@@ -330,7 +357,7 @@ fn check_sort_in_loop(path: str, lines: Vec<str>, func_starts: Vec<u64>, mut fin
     }
 }
 
-fn check_string_concat(path: str, lines: Vec<str>, func_starts: Vec<u64>, mut findings: Vec<Finding>) {
+fn check_string_concat(path: str, dependents: u64, lines: Vec<str>, func_starts: Vec<u64>, mut findings: Vec<Finding>) {
     let sc_reported: Set<u64> = Set.new()
     for k in 0..func_starts.len() {
         let start = func_starts[k]
@@ -356,6 +383,9 @@ fn check_string_concat(path: str, lines: Vec<str>, func_starts: Vec<u64>, mut fi
                             file: path.clone(),
                             kind: "string_concat_in_loop",
                             severity: "medium",
+                            confidence: "medium",
+                            function: "${start + 1}",
+                            dependents: dependents,
                             detail: "string concatenation in loop (potential O(n^2))",
                             suggestion: "Use a string builder or join.",
                             line: j + 1,
@@ -368,7 +398,7 @@ fn check_string_concat(path: str, lines: Vec<str>, func_starts: Vec<u64>, mut fi
     }
 }
 
-fn check_linear_search_loop(path: str, lines: Vec<str>, func_starts: Vec<u64>, mut findings: Vec<Finding>) {
+fn check_linear_search_loop(path: str, dependents: u64, lines: Vec<str>, func_starts: Vec<u64>, mut findings: Vec<Finding>) {
     let lsl_reported: Set<u64> = Set.new()
     for k in 0..func_starts.len() {
         let start = func_starts[k]
@@ -424,6 +454,9 @@ fn check_linear_search_loop(path: str, lines: Vec<str>, func_starts: Vec<u64>, m
                             file: path.clone(),
                             kind: "linear_search_in_loop",
                             severity: "medium",
+                            confidence: "medium",
+                            function: "${start + 1}",
+                            dependents: dependents,
                             detail: "linear scan for membership inside loop (potential O(n^2))",
                             suggestion: "Use a hash set or map for O(1) lookup.",
                             line: j + 1,
@@ -436,7 +469,7 @@ fn check_linear_search_loop(path: str, lines: Vec<str>, func_starts: Vec<u64>, m
     }
 }
 
-fn check_recursion(path: str, lines: Vec<str>, func_starts: Vec<u64>, mut findings: Vec<Finding>) {
+fn check_recursion(path: str, dependents: u64, lines: Vec<str>, func_starts: Vec<u64>, mut findings: Vec<Finding>) {
     for k in 0..func_starts.len() {
         let start = func_starts[k]
         let end = if k + 1 < func_starts.len() { func_starts[k + 1] } else { lines.len() }
@@ -471,6 +504,9 @@ fn check_recursion(path: str, lines: Vec<str>, func_starts: Vec<u64>, mut findin
                 file: path.clone(),
                 kind: "recursion",
                 severity: "medium",
+                confidence: "high",
+                function: "${start + 1}",
+                dependents: dependents,
                 detail: "function '$fname' calls itself (potential exponential/stack risk)",
                 suggestion: "Add memoization or convert to iteration.",
                 line: start + 1,
@@ -480,7 +516,7 @@ fn check_recursion(path: str, lines: Vec<str>, func_starts: Vec<u64>, mut findin
     }
 }
 
-fn check_repeated_blocks(path: str, lines: Vec<str>, mut findings: Vec<Finding>) {
+fn check_repeated_blocks(path: str, dependents: u64, lines: Vec<str>, mut findings: Vec<Finding>) {
     if lines.len() >= DUP_WINDOW {
         let counts: Map<str, u64> = Map.new()
         for i in 0..(lines.len() - DUP_WINDOW + 1) {
@@ -500,6 +536,9 @@ fn check_repeated_blocks(path: str, lines: Vec<str>, mut findings: Vec<Finding>)
                     file: path.clone(),
                     kind: "repeated_block",
                     severity: "low",
+                    confidence: "high",
+                    function: "0",
+                    dependents: dependents,
                     detail: "a $DUP_WINDOW-line block repeats $v times",
                     suggestion: "Extract the repeated block into one function.",
                     line: 1,
@@ -511,7 +550,7 @@ fn check_repeated_blocks(path: str, lines: Vec<str>, mut findings: Vec<Finding>)
     }
 }
 
-fn scan_file(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
+fn scan_file(path: str, dependents: u64, mut findings: Vec<Finding>) needs { std.sys.Fs } {
     let text = try {
         std.sys.Fs.read_text(path)?
     } catch {
@@ -520,21 +559,21 @@ fn scan_file(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
     let lines = text.lines()
     let (mapset_vars, str_vars) = collect_vars(lines)
     let func_starts = find_func_starts(lines)
-    check_long_file(path, lines.clone(), mut findings)
-    check_deep_nesting(path, lines.clone(), mut findings)
-    check_functions(path, lines.clone(), func_starts.clone(), mut findings)
-    check_nested_loops(path, lines.clone(), func_starts.clone(), mut findings)
-    check_linear_search(path, lines.clone(), func_starts.clone(), mapset_vars.clone(), str_vars.clone(), mut findings)
-    check_sort_in_loop(path, lines.clone(), func_starts.clone(), mut findings)
-    check_string_concat(path, lines.clone(), func_starts.clone(), mut findings)
-    check_linear_search_loop(path, lines.clone(), func_starts.clone(), mut findings)
-    check_recursion(path, lines.clone(), func_starts.clone(), mut findings)
-    check_repeated_blocks(path, lines, mut findings)
+    check_long_file(path, dependents, lines.clone(), mut findings)
+    check_deep_nesting(path, dependents, lines.clone(), mut findings)
+    check_functions(path, dependents, lines.clone(), func_starts.clone(), mut findings)
+    check_nested_loops(path, dependents, lines.clone(), func_starts.clone(), mut findings)
+    check_linear_search(path, dependents, lines.clone(), func_starts.clone(), mapset_vars.clone(), str_vars.clone(), mut findings)
+    check_sort_in_loop(path, dependents, lines.clone(), func_starts.clone(), mut findings)
+    check_string_concat(path, dependents, lines.clone(), func_starts.clone(), mut findings)
+    check_linear_search_loop(path, dependents, lines.clone(), func_starts.clone(), mut findings)
+    check_recursion(path, dependents, lines.clone(), func_starts.clone(), mut findings)
+    check_repeated_blocks(path, dependents, lines, mut findings)
 }
 
-fn scan_path(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
+fn collect_files(path: str, mut out: Vec<str>) needs { std.sys.Fs } {
     if is_file(path) {
-        scan_file(path, mut findings)
+        out.push(path.clone())
         return
     }
     if !is_dir(path) { return }
@@ -546,7 +585,37 @@ fn scan_path(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
     for e in entries {
         if e.name.starts_with(".") { continue }
         let full = std.path.join(path, e.name)
-        scan_path(full, mut findings)
+        collect_files(full, mut out)
+    }
+}
+
+fn file_basename(p: str) -> str {
+    let parts = p.split("/")
+    parts.get_cloned(parts.len() - 1) ?? p.clone()
+}
+
+fn count_dependents(target: str, files: Vec<str>, texts: Vec<str>) -> u64 {
+    let base = file_basename(target)
+    let n: u64 = 0
+    for i in 0..files.len() {
+        if files[i] == target { continue }
+        if texts[i].contains(base) { n += 1 }
+    }
+    n
+}
+
+fn scan_path(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
+    let files: Vec<str> = []
+    collect_files(path, mut files)
+    // read all texts once
+    let texts: Vec<str> = []
+    for f in files {
+        let t = try { std.sys.Fs.read_text(f)? } catch { _ => "".clone() }
+        texts.push(t)
+    }
+    for i in 0..files.len() {
+        let dep = count_dependents(files[i].clone(), files.clone(), texts.clone())
+        scan_file(files[i].clone(), dep, mut findings)
     }
 }
 
