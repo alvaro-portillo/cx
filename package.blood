@@ -2,4 +2,5 @@ Package {
     name: "cx"
     version: "0.1.0"
     entry: "cx.main"
+    deps: [Dep { name: "tree_sitter", source: .Blood, caps: [.Random] }, Dep { name: "syntax", source: .Blood }]
 }

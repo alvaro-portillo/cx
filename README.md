@@ -18,6 +18,15 @@ project and any language: the core checks are text-based.
 - `string_concat_in_loop`: string concatenation inside a loop (potential O(n^2)).
 - `high_cognitive_complexity`: functions with cognitive complexity above 15.
 - `recursion`: functions that call themselves.
+- `long_parameter_list`: functions taking more than 5 parameters.
+- `unused_variable`: a declared variable that is never referenced.
+- `dead_code`: statements after return/break/continue/throw that are unreachable.
+- `magic_number`: numeric literals of 3+ digits that should be named constants.
+
+Analysis is token-aware: cx uses a lexer (`syntax`) to identify keywords and
+string/number tokens, so keywords appearing inside strings or comments no
+longer produce false positives. Findings are atomic (one per statement/line)
+and include the containing function and a source snippet.
 
 Each finding includes a file, a line, a detail, a suggestion, a severity
 (low, medium, or high), a confidence (how sure cx is), the containing

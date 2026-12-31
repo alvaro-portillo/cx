@@ -74,9 +74,53 @@ fn collect_vars(lines: Vec<str>) -> (Set<str>, Set<str>) {
         }
         if tvname.len() == 0 { continue }
         if tl.contains(": str") || tl.contains("= \"") || tl.contains("= '") { str_vars.insert(tvname.clone()) }
+        if tl.contains(".clone()") || tl.contains(".trim()") || tl.contains("[") || tl.contains("lines") { str_vars.insert(tvname.clone()) }
     }
     (mapset_vars, str_vars)
 }
+
+fn lang_name_for_path(path: str) -> str {
+    let parts = path.split(".")
+    if parts.len() <= 1 { return "".clone() }
+    parts.get_cloned(parts.len() - 1) ?? "".clone()
+}
+
+fn tokenize_lines(path: str, lines: Vec<str>) -> Vec<Vec<str>> {
+    let ext = lang_name_for_path(path)
+    let lexer = syntax.start(ext)
+    let out: Vec<Vec<str>> = []
+    for i in 0..lines.len() {
+        let line = lines[i].clone()
+        let spans: Vec<syntax.Span> = []
+        syntax.lex_line(mut lexer, line.clone(), mut spans)
+        let kws: Vec<str> = []
+        for sp in spans {
+            if sp.tone is .Keyword {
+                let s = line[sp.start..sp.end].clone()
+                kws.push(s)
+            }
+        }
+        out.push(kws)
+    }
+    out
+}
+
+fn kw_contains(kws: Vec<str>, kw: str) -> bool {
+    for k in kws {
+        if k == kw { return true }
+    }
+    false
+}
+
+fn indent_of(line: str) -> u64 {
+    let spaces: u64 = 0
+    for c in line.chars() {
+        if c == 32 { spaces += 1 } else if c == 9 { spaces += 4 } else { break }
+    }
+    spaces / 4
+}
+
+// --- checks ---
 
 fn check_long_file(path: str, dependents: u64, lines: Vec<str>, mut findings: Vec<Finding>) {
     if lines.len() > MAX_FILE_LINES {
@@ -101,11 +145,7 @@ fn check_deep_nesting(path: str, dependents: u64, lines: Vec<str>, mut findings:
     let maxline: u64 = 1
     for i in 0..lines.len() {
         let l = lines[i].clone()
-        let spaces: u64 = 0
-        for j in 0..l.len() {
-            let c = l.byte(j)
-            if c == 32 { spaces += 1 } else if c == 9 { spaces += 4 } else { break }
-        }
+        let spaces: u64 = indent_of(l.clone()) * 4
         let level = spaces / 4
         if level > maxnest { maxnest = level; maxline = i + 1 }
     }
@@ -126,7 +166,7 @@ fn check_deep_nesting(path: str, dependents: u64, lines: Vec<str>, mut findings:
     }
 }
 
-fn check_functions(path: str, dependents: u64, lines: Vec<str>, func_starts: Vec<u64>, mut findings: Vec<Finding>) {
+fn check_functions(path: str, dependents: u64, lines: Vec<str>, func_starts: Vec<u64>, kw_lines: Vec<Vec<str>>, mut findings: Vec<Finding>) {
     for k in 0..func_starts.len() {
         let start = func_starts[k]
         let end = if k + 1 < func_starts.len() { func_starts[k + 1] } else { lines.len() }
@@ -146,16 +186,17 @@ fn check_functions(path: str, dependents: u64, lines: Vec<str>, func_starts: Vec
                 snippet: lines[start].trim().clone(),
             })
         }
-        // cyclomatic complexity
+        // cyclomatic complexity via keyword tokens
         let cc: u64 = 1
         for i in start..end {
+            let kws = kw_lines[i].clone()
+            if kw_contains(kws.clone(), "if") || kw_contains(kws.clone(), "elif") || kw_contains(kws.clone(), "else") { cc += 1 }
+            if kw_contains(kws.clone(), "while") || kw_contains(kws.clone(), "for") || kw_contains(kws.clone(), "foreach") || kw_contains(kws.clone(), "loop") { cc += 1 }
+            if kw_contains(kws.clone(), "match") || kw_contains(kws.clone(), "case") || kw_contains(kws.clone(), "switch") { cc += 1 }
+            if kw_contains(kws.clone(), "catch") || kw_contains(kws.clone(), "except") || kw_contains(kws.clone(), "rescue") { cc += 1 }
             let l = lines[i].clone()
-            if l.contains("if ") || l.contains("elif ") || l.contains("else if ") { cc += 1 }
-            if l.contains("while ") || l.contains("for ") || l.contains("foreach ") { cc += 1 }
-            if l.contains("match ") || l.contains("case ") || l.contains("switch ") { cc += 1 }
-            if l.contains("catch ") || l.contains("except ") { cc += 1 }
             if l.contains("&&") || l.contains("||") { cc += 1 }
-            if l.contains("?") { cc += 1 }
+            if l.contains("?") && !l.contains("?.") { cc += 1 }
         }
         if cc > 10 {
             findings.push(Finding {
@@ -173,24 +214,21 @@ fn check_functions(path: str, dependents: u64, lines: Vec<str>, func_starts: Vec
             })
         }
         // cognitive complexity
-        let base_indent: u64 = 0
-        let first_line = lines[start].clone()
-        for c in first_line.chars() { if c == 32 { base_indent += 1 } else if c == 9 { base_indent += 4 } else { break } }
-        let base_level = base_indent / 4
+        let base_indent: u64 = indent_of(lines[start].clone()) 
         let cog: u64 = 0
         for i in start..end {
             let l = lines[i].clone()
-            let triml = l.trim().clone()
-            let indent: u64 = 0
-            for c in l.chars() { if c == 32 { indent += 1 } else if c == 9 { indent += 4 } else { break } }
-            let level = if indent / 4 > base_level { indent / 4 - base_level } else { 0 }
-            if triml.starts_with("if ") || triml.starts_with("elif ") || triml.starts_with("else if ")
-                || triml.starts_with("while ") || triml.starts_with("for ") || triml.starts_with("foreach ")
-                || triml.starts_with("match ") || triml.starts_with("switch ") || triml.starts_with("case ")
-                || triml.starts_with("catch ") || triml.starts_with("except ") {
+            let level = if indent_of(l.clone()) > base_indent { indent_of(l.clone()) - base_indent } else { 0 }
+            let kws = kw_lines[i].clone()
+            let is_branch = kw_contains(kws.clone(), "if") || kw_contains(kws.clone(), "elif")
+                || kw_contains(kws.clone(), "while") || kw_contains(kws.clone(), "for")
+                || kw_contains(kws.clone(), "foreach") || kw_contains(kws.clone(), "match")
+                || kw_contains(kws.clone(), "switch") || kw_contains(kws.clone(), "case")
+                || kw_contains(kws.clone(), "catch") || kw_contains(kws.clone(), "except")
+            if is_branch {
                 cog += 1 + level
             }
-            if triml.contains("&&") || triml.contains("||") { cog += 1 }
+            if l.contains("&&") || l.contains("||") { cog += 1 }
         }
         if cog > 15 {
             findings.push(Finding {
@@ -207,28 +245,177 @@ fn check_functions(path: str, dependents: u64, lines: Vec<str>, func_starts: Vec
                 snippet: lines[start].trim().clone(),
             })
         }
+        // long parameter list
+        let fline = lines[start].trim().clone()
+        let params: u64 = 0
+        // count commas between first ( and matching )
+        let in_paren = false
+        let depth: u64 = 0
+        let found_open = false
+        for c in fline.chars() {
+            if c == 40 { // (
+                if !found_open { found_open = true; in_paren = true; depth = 1 } else { depth += 1 }
+            } else if c == 41 { // )
+                if in_paren {
+                    depth -= 1
+                    if depth == 0 { in_paren = false }
+                }
+            } else if c == 44 && in_paren && depth == 1 { // ,
+                params += 1
+            }
+        }
+        let param_count = if found_open { params + 1 } else { 0 }
+        if param_count > 5 {
+            findings.push(Finding {
+                id: "${path}:long_parameter_list:${start + 1}",
+                file: path.clone(),
+                kind: "long_parameter_list",
+                severity: "medium",
+                confidence: "high",
+                function: "${start + 1}",
+                dependents: dependents,
+                detail: "function takes $param_count parameters (limit 5)",
+                suggestion: "Group parameters into a struct or reduce arity.",
+                line: start + 1,
+                snippet: lines[start].trim().clone(),
+            })
+        }
+        // unused variables
+        let declared: Vec<str> = []
+        for i in start..end {
+            let tl = lines[i].trim().clone()
+            if tl.starts_with("let ") && !tl.contains("let (") {
+                let rest = tl[4..].trim().clone()
+                let toks = rest.split(" ")
+                let first = toks.get_cloned(0) ?? ""
+                let vname = first.clone()
+                let vnlen = vname.len()
+                if vnlen > 0 {
+                    let last = vname.byte(vnlen - 1)
+                    if last == 58 || last == 61 { vname = vname[0..vnlen - 1].clone() }
+                }
+                if vname.len() > 0 && vname != "_" { declared.push(vname) }
+            }
+        }
+        for v in declared {
+            let used = false
+            for i in start..end {
+                let l = lines[i].clone()
+                // skip the declaration line itself
+                if l.trim().starts_with("let ${v}") || l.trim().starts_with("let ${v}:") || l.trim().starts_with("let ${v} ") { continue }
+                if l.contains(v.clone()) { used = true }
+            }
+            if !used {
+                // find decl line for reporting
+                let decl_line: u64 = start + 1
+                for i in start..end {
+                    if lines[i].trim().starts_with("let ${v}") { decl_line = i + 1 }
+                }
+                findings.push(Finding {
+                    id: "${path}:unused_variable:${decl_line}",
+                    file: path.clone(),
+                    kind: "unused_variable",
+                    severity: "low",
+                    confidence: "medium",
+                    function: "${start + 1}",
+                    dependents: dependents,
+                    detail: "variable '$v' is declared but never used",
+                    suggestion: "Remove the unused variable.",
+                    line: decl_line,
+                    snippet: lines[decl_line - 1].trim().clone(),
+                })
+            }
+        }
+        // dead code after return/break/continue
+        let base = indent_of(lines[start].clone())
+        let seen_terminal = false
+        let term_indent: u64 = 0
+        for i in start..end {
+            let l = lines[i].clone()
+            let ti = indent_of(l.clone())
+            let tr = l.trim().clone()
+            if tr.is_empty() { continue }
+            if seen_terminal && ti >= term_indent && !tr.starts_with("}") && !tr.starts_with(")") {
+                findings.push(Finding {
+                    id: "${path}:dead_code:${i + 1}",
+                    file: path.clone(),
+                    kind: "dead_code",
+                    severity: "medium",
+                    confidence: "high",
+                    function: "${start + 1}",
+                    dependents: dependents,
+                    detail: "code after return/break/continue is unreachable",
+                    suggestion: "Remove the unreachable code.",
+                    line: i + 1,
+                    snippet: lines[i].trim().clone(),
+                })
+                seen_terminal = false
+            }
+            if tr.starts_with("return") || tr.starts_with("break") || tr.starts_with("continue")
+                || tr.starts_with("throw") || tr.starts_with("raise") || tr.starts_with("panic") {
+                seen_terminal = true
+                term_indent = ti
+            } else if ti < term_indent {
+                seen_terminal = false
+            }
+        }
+        // magic numbers
+        let magic_reported: Set<u64> = Set.new()
+        for i in start..end {
+            let tl = lines[i].trim().clone()
+            if tl.starts_with("const ") || tl.starts_with("let ") { continue }
+            if tl.starts_with("//") || tl.starts_with("#") { continue }
+            // tokenize
+            let ext = lang_name_for_path(path)
+            let lx = syntax.start(ext)
+            // we need per-line lexer state; approximate with fresh lexer per line (numbers still lexed)
+            let spans: Vec<syntax.Span> = []
+            syntax.lex_line(mut lx, lines[i].clone(), mut spans)
+            for sp in spans {
+                if sp.tone is .Number {
+                    let numtxt = lines[i][sp.start..sp.end].clone()
+                    // only flag non-trivial (3+ digit) literals
+                    if numtxt.len() < 3 { continue }
+                    if !magic_reported.contains(i + 1) {
+                        magic_reported.insert(i + 1)
+                        findings.push(Finding {
+                            id: "${path}:magic_number:${i + 1}",
+                            file: path.clone(),
+                            kind: "magic_number",
+                            severity: "low",
+                            confidence: "medium",
+                            function: "${start + 1}",
+                            dependents: dependents,
+                            detail: "numeric literal '$numtxt' should be a named constant",
+                            suggestion: "Extract into a named constant.",
+                            line: i + 1,
+                            snippet: lines[i].trim().clone(),
+                        })
+                    }
+                }
+            }
+        }
     }
 }
 
-fn check_nested_loops(path: str, dependents: u64, lines: Vec<str>, func_starts: Vec<u64>, mut findings: Vec<Finding>) {
+fn check_nested_loops(path: str, dependents: u64, lines: Vec<str>, func_starts: Vec<u64>, kw_lines: Vec<Vec<str>>, mut findings: Vec<Finding>) {
     let nl_reported: Set<u64> = Set.new()
     for k in 0..func_starts.len() {
         let start = func_starts[k]
         let end = if k + 1 < func_starts.len() { func_starts[k + 1] } else { lines.len() }
         for i in start..end {
             let li = lines[i].clone()
-            let trimi = li.trim().clone()
-            if !(trimi.starts_with("for ") || trimi.starts_with("while ") || trimi.starts_with("foreach ")) { continue }
-            let indi: u64 = 0
-            for c in li.chars() { if c == 32 { indi += 1 } else if c == 9 { indi += 4 } else { break } }
+            let ki = kw_lines[i].clone()
+            if !(kw_contains(ki.clone(), "for") || kw_contains(ki.clone(), "while") || kw_contains(ki.clone(), "foreach")) { continue }
+            let indi = indent_of(li.clone())
             for j in (i + 1)..end {
                 let lj = lines[j].clone()
                 let trimj = lj.trim().clone()
                 if trimj.is_empty() { continue }
-                let indj: u64 = 0
-                for c in lj.chars() { if c == 32 { indj += 1 } else if c == 9 { indj += 4 } else { break } }
+                let indj = indent_of(lj.clone())
                 if indj <= indi { break }
-                if trimj.starts_with("for ") || trimj.starts_with("while ") || trimj.starts_with("foreach ") {
+                let kj = kw_lines[j].clone()
+                if kw_contains(kj.clone(), "for") || kw_contains(kj.clone(), "while") || kw_contains(kj.clone(), "foreach") {
                     if !nl_reported.contains(i + 1) {
                         nl_reported.insert(i + 1)
                         findings.push(Finding {
@@ -252,25 +439,23 @@ fn check_nested_loops(path: str, dependents: u64, lines: Vec<str>, func_starts: 
     }
 }
 
-fn check_linear_search(path: str, dependents: u64, lines: Vec<str>, func_starts: Vec<u64>, mapset_vars: Set<str>, str_vars: Set<str>, mut findings: Vec<Finding>) {
+fn check_linear_search(path: str, dependents: u64, lines: Vec<str>, func_starts: Vec<u64>, mapset_vars: Set<str>, str_vars: Set<str>, kw_lines: Vec<Vec<str>>, mut findings: Vec<Finding>) {
     let ls_reported: Set<u64> = Set.new()
     for k in 0..func_starts.len() {
         let start = func_starts[k]
         let end = if k + 1 < func_starts.len() { func_starts[k + 1] } else { lines.len() }
         for i in start..end {
             let li = lines[i].clone()
-            let trimi = li.trim().clone()
-            if !(trimi.starts_with("for ") || trimi.starts_with("while ") || trimi.starts_with("foreach ")) { continue }
-            let indi: u64 = 0
-            for c in li.chars() { if c == 32 { indi += 1 } else if c == 9 { indi += 4 } else { break } }
+            let ki = kw_lines[i].clone()
+            if !(kw_contains(ki.clone(), "for") || kw_contains(ki.clone(), "while") || kw_contains(ki.clone(), "foreach")) { continue }
+            let indi = indent_of(li.clone())
             for j in (i + 1)..end {
                 let lj = lines[j].clone()
                 let trimj = lj.trim().clone()
                 if trimj.is_empty() { continue }
-                let indj: u64 = 0
-                for c in lj.chars() { if c == 32 { indj += 1 } else if c == 9 { indj += 4 } else { break } }
+                let indj = indent_of(lj.clone())
                 if indj <= indi { break }
-                let is_linear = false
+                let is_lin = false
                 if trimj.contains(".find(") || trimj.contains(".indexOf(") || trimj.contains(".includes(")
                     || trimj.contains(".index_of(") || trimj.contains(".binary_search(") {
                     let str_recv = false
@@ -279,7 +464,7 @@ fn check_linear_search(path: str, dependents: u64, lines: Vec<str>, func_starts:
                             || trimj.contains("${sv}.includes(") || trimj.contains("${sv}.index_of(")
                             || trimj.contains("${sv}.binary_search(") { str_recv = true }
                     }
-                    if !str_recv { is_linear = true }
+                    if !str_recv { is_lin = true }
                 }
                 if trimj.contains(".contains(") {
                     let on_mapset = false
@@ -290,9 +475,9 @@ fn check_linear_search(path: str, dependents: u64, lines: Vec<str>, func_starts:
                     for sv in str_vars.items_view() {
                         if trimj.contains("${sv}.contains(") { on_str = true }
                     }
-                    if !on_mapset && !on_str { is_linear = true }
+                    if !on_mapset && !on_str { is_lin = true }
                 }
-                if is_linear {
+                if is_lin {
                     if !ls_reported.contains(j + 1) {
                         ls_reported.insert(j + 1)
                         findings.push(Finding {
@@ -315,23 +500,21 @@ fn check_linear_search(path: str, dependents: u64, lines: Vec<str>, func_starts:
     }
 }
 
-fn check_sort_in_loop(path: str, dependents: u64, lines: Vec<str>, func_starts: Vec<u64>, mut findings: Vec<Finding>) {
+fn check_sort_in_loop(path: str, dependents: u64, lines: Vec<str>, func_starts: Vec<u64>, kw_lines: Vec<Vec<str>>, mut findings: Vec<Finding>) {
     let sort_reported: Set<u64> = Set.new()
     for k in 0..func_starts.len() {
         let start = func_starts[k]
         let end = if k + 1 < func_starts.len() { func_starts[k + 1] } else { lines.len() }
         for i in start..end {
             let li = lines[i].clone()
-            let trimi = li.trim().clone()
-            if !(trimi.starts_with("for ") || trimi.starts_with("while ") || trimi.starts_with("foreach ")) { continue }
-            let indi: u64 = 0
-            for c in li.chars() { if c == 32 { indi += 1 } else if c == 9 { indi += 4 } else { break } }
+            let ki = kw_lines[i].clone()
+            if !(kw_contains(ki.clone(), "for") || kw_contains(ki.clone(), "while") || kw_contains(ki.clone(), "foreach")) { continue }
+            let indi = indent_of(li.clone())
             for j in (i + 1)..end {
                 let lj = lines[j].clone()
                 let trimj = lj.trim().clone()
                 if trimj.is_empty() { continue }
-                let indj: u64 = 0
-                for c in lj.chars() { if c == 32 { indj += 1 } else if c == 9 { indj += 4 } else { break } }
+                let indj = indent_of(lj.clone())
                 if indj <= indi { break }
                 if trimj.contains(".sort(") || trimj.contains(".sort_by(") || trimj.contains(" sort(")
                     || trimj.contains("sorted(") {
@@ -357,23 +540,21 @@ fn check_sort_in_loop(path: str, dependents: u64, lines: Vec<str>, func_starts: 
     }
 }
 
-fn check_string_concat(path: str, dependents: u64, lines: Vec<str>, func_starts: Vec<u64>, mut findings: Vec<Finding>) {
+fn check_string_concat(path: str, dependents: u64, lines: Vec<str>, func_starts: Vec<u64>, kw_lines: Vec<Vec<str>>, mut findings: Vec<Finding>) {
     let sc_reported: Set<u64> = Set.new()
     for k in 0..func_starts.len() {
         let start = func_starts[k]
         let end = if k + 1 < func_starts.len() { func_starts[k + 1] } else { lines.len() }
         for i in start..end {
             let li = lines[i].clone()
-            let trimi = li.trim().clone()
-            if !(trimi.starts_with("for ") || trimi.starts_with("while ") || trimi.starts_with("foreach ")) { continue }
-            let indi: u64 = 0
-            for c in li.chars() { if c == 32 { indi += 1 } else if c == 9 { indi += 4 } else { break } }
+            let ki = kw_lines[i].clone()
+            if !(kw_contains(ki.clone(), "for") || kw_contains(ki.clone(), "while") || kw_contains(ki.clone(), "foreach")) { continue }
+            let indi = indent_of(li.clone())
             for j in (i + 1)..end {
                 let lj = lines[j].clone()
                 let trimj = lj.trim().clone()
                 if trimj.is_empty() { continue }
-                let indj: u64 = 0
-                for c in lj.chars() { if c == 32 { indj += 1 } else if c == 9 { indj += 4 } else { break } }
+                let indj = indent_of(lj.clone())
                 if indj <= indi { break }
                 if trimj.contains("+= \"") || (trimj.contains("+=") && trimj.contains(".to_str()")) {
                     if !sc_reported.contains(j + 1) {
@@ -398,37 +579,29 @@ fn check_string_concat(path: str, dependents: u64, lines: Vec<str>, func_starts:
     }
 }
 
-fn check_linear_search_loop(path: str, dependents: u64, lines: Vec<str>, func_starts: Vec<u64>, mut findings: Vec<Finding>) {
+fn check_linear_search_loop(path: str, dependents: u64, lines: Vec<str>, func_starts: Vec<u64>, kw_lines: Vec<Vec<str>>, mut findings: Vec<Finding>) {
     let lsl_reported: Set<u64> = Set.new()
     for k in 0..func_starts.len() {
         let start = func_starts[k]
         let end = if k + 1 < func_starts.len() { func_starts[k + 1] } else { lines.len() }
         for i in start..end {
             let li = lines[i].clone()
-            let trimi = li.trim().clone()
-            if !(trimi.starts_with("for ") || trimi.starts_with("while ") || trimi.starts_with("foreach ")) { continue }
-            let indi: u64 = 0
-            for c in li.chars() { if c == 32 { indi += 1 } else if c == 9 { indi += 4 } else { break } }
-            let loopvar: str = ""
-            if trimi.starts_with("for ") {
-                let rest = trimi[4..].trim().clone()
-                let toks = rest.split(" ")
-                loopvar = toks.get_cloned(0) ?? ""
-            }
+            let ki = kw_lines[i].clone()
+            if !(kw_contains(ki.clone(), "for") || kw_contains(ki.clone(), "while") || kw_contains(ki.clone(), "foreach")) { continue }
+            let indi = indent_of(li.clone())
             for j in (i + 1)..end {
                 let lj = lines[j].clone()
                 let trimj = lj.trim().clone()
                 if trimj.is_empty() { continue }
-                let indj: u64 = 0
-                for c in lj.chars() { if c == 32 { indj += 1 } else if c == 9 { indj += 4 } else { break } }
+                let indj = indent_of(lj.clone())
                 if indj <= indi { break }
-                if trimj.starts_with("for ") || trimj.starts_with("while ") || trimj.starts_with("foreach ") {
-                    let inner_var: str = ""
-                    if trimj.starts_with("for ") {
+                let kj = kw_lines[j].clone()
+                if kw_contains(kj.clone(), "for") || kw_contains(kj.clone(), "while") || kw_contains(kj.clone(), "foreach") {
+                    let inner_var: str = if trimj.starts_with("for ") {
                         let r2 = trimj[4..].trim().clone()
                         let t2 = r2.split(" ")
-                        inner_var = t2.get_cloned(0) ?? ""
-                    }
+                        t2.get_cloned(0) ?? ""
+                    } else { "".clone() }
                     let inner_ind = indj
                     let has_eq = false
                     if inner_var.len() > 0 && (trimj.contains("${inner_var} ==") || trimj.contains("== ${inner_var}"))
@@ -439,8 +612,7 @@ fn check_linear_search_loop(path: str, dependents: u64, lines: Vec<str>, func_st
                         let lq = lines[q].clone()
                         let tq = lq.trim().clone()
                         if tq.is_empty() { continue }
-                        let iq: u64 = 0
-                        for c in lq.chars() { if c == 32 { iq += 1 } else if c == 9 { iq += 4 } else { break } }
+                        let iq = indent_of(lq.clone())
                         if iq <= inner_ind { break }
                         if inner_var.len() > 0 && (tq.contains("${inner_var} ==") || tq.contains("== ${inner_var}"))
                             && tq.contains("true") {
@@ -522,7 +694,7 @@ fn check_repeated_blocks(path: str, dependents: u64, lines: Vec<str>, mut findin
         for i in 0..(lines.len() - DUP_WINDOW + 1) {
             let key: str = ""
             for j in 0..DUP_WINDOW {
-                if j > 0 { key.push("\\n") }
+                if j > 0 { key.push("\n") }
                 key.push(lines[i + j].clone())
             }
             let prev = match counts.lookup(key.clone()) { .Some(v) => v, .None => 0 }
@@ -557,18 +729,19 @@ fn scan_file(path: str, dependents: u64, mut findings: Vec<Finding>) needs { std
         _ => return
     }
     let lines = text.lines()
-    let (mapset_vars, str_vars) = collect_vars(lines)
-    let func_starts = find_func_starts(lines)
-    check_long_file(path, dependents, lines.clone(), mut findings)
-    check_deep_nesting(path, dependents, lines.clone(), mut findings)
-    check_functions(path, dependents, lines.clone(), func_starts.clone(), mut findings)
-    check_nested_loops(path, dependents, lines.clone(), func_starts.clone(), mut findings)
-    check_linear_search(path, dependents, lines.clone(), func_starts.clone(), mapset_vars.clone(), str_vars.clone(), mut findings)
-    check_sort_in_loop(path, dependents, lines.clone(), func_starts.clone(), mut findings)
-    check_string_concat(path, dependents, lines.clone(), func_starts.clone(), mut findings)
-    check_linear_search_loop(path, dependents, lines.clone(), func_starts.clone(), mut findings)
-    check_recursion(path, dependents, lines.clone(), func_starts.clone(), mut findings)
-    check_repeated_blocks(path, dependents, lines, mut findings)
+    let (mapset_vars, str_vars) = collect_vars(lines.clone())
+    let func_starts = find_func_starts(lines.clone())
+    let kw_lines = tokenize_lines(path.clone(), lines.clone())
+    check_long_file(path.clone(), dependents, lines.clone(), mut findings)
+    check_deep_nesting(path.clone(), dependents, lines.clone(), mut findings)
+    check_functions(path.clone(), dependents, lines.clone(), func_starts.clone(), kw_lines.clone(), mut findings)
+    check_nested_loops(path.clone(), dependents, lines.clone(), func_starts.clone(), kw_lines.clone(), mut findings)
+    check_linear_search(path.clone(), dependents, lines.clone(), func_starts.clone(), mapset_vars.clone(), str_vars.clone(), kw_lines.clone(), mut findings)
+    check_sort_in_loop(path.clone(), dependents, lines.clone(), func_starts.clone(), kw_lines.clone(), mut findings)
+    check_string_concat(path.clone(), dependents, lines.clone(), func_starts.clone(), kw_lines.clone(), mut findings)
+    check_linear_search_loop(path.clone(), dependents, lines.clone(), func_starts.clone(), kw_lines.clone(), mut findings)
+    check_recursion(path.clone(), dependents, lines.clone(), func_starts.clone(), mut findings)
+    check_repeated_blocks(path.clone(), dependents, lines, mut findings)
 }
 
 fn collect_files(path: str, mut out: Vec<str>) needs { std.sys.Fs } {
@@ -607,9 +780,8 @@ fn count_dependents(target: str, files: Vec<str>, texts: Vec<str>) -> u64 {
 fn scan_path(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
     let files: Vec<str> = []
     collect_files(path, mut files)
-    // read all texts once
     let texts: Vec<str> = []
-    for f in files {
+    for f in files.clone() {
         let t = try { std.sys.Fs.read_text(f)? } catch { _ => "".clone() }
         texts.push(t)
     }
