@@ -16,8 +16,16 @@ project and any language: the core checks are text-based.
 - `linear_search_in_loop`: a linear search (contains/find/indexOf) inside a loop (potential O(n^2)).
 - `sort_in_loop`: a sort call inside a loop (potential O(n^2 log n)).
 - `string_concat_in_loop`: string concatenation inside a loop (potential O(n^2)).
+- `high_cognitive_complexity`: functions with cognitive complexity above 15.
+- `recursion`: functions that call themselves.
 
-Each finding includes a file, a line, a detail, and a suggestion.
+Each finding includes a file, a line, a detail, a suggestion, and a severity
+(low, medium, or high).
+
+## Exit codes
+
+- `0`: no findings.
+- `1`: one or more findings.
 
 ## Usage
 
