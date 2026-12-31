@@ -15,6 +15,12 @@ struct Finding {
     snippet: str,
 }
 
+@derive(std.Json)
+struct KindCount {
+    kind: str,
+    count: u64,
+}
+
 const MAX_FILE_LINES: u64 = 500
 const MAX_NEST: u64 = 6
 const DUP_WINDOW: u64 = 6
@@ -723,9 +729,13 @@ fn scan_path(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
     }
 }
 
-fn parse_args(args: Vec<str>) -> (str, str) {
+fn parse_args(args: Vec<str>) -> (str, str, str, str, u64, bool) {
     let root = ".".clone()
     let baseline_path = "".clone()
+    let kind_filter = "".clone()
+    let sev_filter = "".clone()
+    let limit: u64 = 0
+    let summary = false
     let i: u64 = 0
     while i < args.len() {
         let a = args[i].clone()
@@ -734,12 +744,39 @@ fn parse_args(args: Vec<str>) -> (str, str) {
             i += 2
             continue
         }
+        if a == "--kind" && i + 1 < args.len() {
+            kind_filter = args[i + 1].clone()
+            i += 2
+            continue
+        }
+        if a == "--severity" && i + 1 < args.len() {
+            sev_filter = args[i + 1].clone()
+            i += 2
+            continue
+        }
+        if a == "--limit" && i + 1 < args.len() {
+            // parse number manually
+            let numstr = args[i + 1].clone()
+            let n: u64 = 0
+            for c in numstr.chars() {
+                let d = c.to_u64()
+                if d >= 48 && d <= 57 { n = n * 10 + (d - 48) }
+            }
+            limit = n
+            i += 2
+            continue
+        }
+        if a == "--summary" {
+            summary = true
+            i += 1
+            continue
+        }
         if !a.starts_with("--") {
             root = a.clone()
         }
         i += 1
     }
-    (root, baseline_path)
+    (root, baseline_path, kind_filter, sev_filter, limit, summary)
 }
 
 fn load_baseline(path: str) -> str needs { std.sys.Fs } {
@@ -765,11 +802,41 @@ fn report(findings: Vec<Finding>) needs { std.sys.Stdio } fails { std.sys.IoErro
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let args = std.os.args()
-    let (root, baseline_path) = parse_args(args)
+    let (root, baseline_path, kind_filter, sev_filter, limit, summary) = parse_args(args)
     let baseline_text = load_baseline(baseline_path)
     let findings: Vec<Finding> = []
     scan_path(root, mut findings)
-    let out_findings = filter_findings(findings, baseline_text)
-    report(out_findings)?
-    if out_findings.len() == 0 { 0 } else { 1 }
+    let filtered = filter_findings(findings, baseline_text)
+    // apply kind/severity filters
+    let out: Vec<Finding> = []
+    for f in filtered {
+        if kind_filter != "" && f.kind != kind_filter { continue }
+        if sev_filter != "" && f.severity != sev_filter { continue }
+        out.push(f.clone())
+    }
+    // apply limit
+    if limit > 0 && out.len() > limit {
+        let trimmed: Vec<Finding> = []
+        for i in 0..limit {
+            trimmed.push(out[i].clone())
+        }
+        out = trimmed
+    }
+    if summary {
+        let counts: Map<str, u64> = Map.new()
+        for f in out {
+            let prev = match counts.lookup(f.kind.clone()) { .Some(v) => v, .None => 0 }
+            counts.insert(f.kind.clone(), prev + 1)
+        }
+        let kc: Vec<KindCount> = []
+        counts.for_each(|k, v| {
+            kc.push(KindCount { kind: k.clone(), count: v })
+        })
+        let s = std.json.encode(kc)
+        std.sys.Stdio.write_out(s)?
+        std.sys.Stdio.write_out("\n")?
+        return 0
+    }
+    report(out)?
+    if out.len() == 0 { 0 } else { 1 }
 }
