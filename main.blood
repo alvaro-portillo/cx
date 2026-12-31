@@ -392,9 +392,11 @@ fn check_nested_loops(path: str, dependents: u64, lines: Vec<str>, func_starts: 
                 let kj = kw_lines[j].clone()
                 if kw_contains(kj.clone(), "for") || kw_contains(kj.clone(), "while") || kw_contains(kj.clone(), "foreach") {
                     // only flag when inner loop references outer loop variable (real O(n^2) signal)
-                    // or outer loop is a while (unknown var, keep conservative)
+                    // or outer loop is a while with a simple inner condition (keep conservative)
                     let is_real = false
-                    if outer_var == "" { is_real = true }
+                    if outer_var == "" {
+                        if !(trimj.contains("&&") || trimj.contains("(")) { is_real = true }
+                    }
                     else if trimj.contains(outer_var.clone()) { is_real = true }
                     if is_real && !nl_reported.contains(i + 1) {
                         nl_reported.insert(i + 1)
