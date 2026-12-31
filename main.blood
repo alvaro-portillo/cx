@@ -159,11 +159,36 @@ fn scan_path(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let args = std.os.args()
-    let root = if args.len() > 0 { args[0].clone() } else { ".".clone() }
+    let root = ".".clone()
+    let baseline_path = "".clone()
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "--baseline" && i + 1 < args.len() {
+            baseline_path = args[i + 1].clone()
+            i += 2
+            continue
+        }
+        if !a.starts_with("--") {
+            root = a.clone()
+        }
+        i += 1
+    }
+    // load baseline text (used to skip already-known findings)
+    let baseline_text = if baseline_path != "" {
+        try { std.sys.Fs.read_text(baseline_path)? } catch { _ => "" }
+    } else { "" }
     let findings: Vec<Finding> = []
     scan_path(root, mut findings)
-    let out = std.json.encode(findings)
+    // filter by baseline
+    let out_findings: Vec<Finding> = []
+    for f in findings {
+        if !baseline_text.contains(f.id.clone()) {
+            out_findings.push(f.clone())
+        }
+    }
+    let out = std.json.encode(out_findings)
     std.sys.Stdio.write_out(out)?
     std.sys.Stdio.write_out("\n")?
-    if findings.len() == 0 { 0 } else { 1 }
+    if out_findings.len() == 0 { 0 } else { 1 }
 }
