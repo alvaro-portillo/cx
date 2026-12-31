@@ -12,6 +12,10 @@ project and any language: the core checks are text-based.
 - `high_complexity`: functions with cyclomatic complexity above 10.
 - `deep_nesting`: blocks nested more than 6 levels.
 - `repeated_block`: a 6-line block that appears more than once.
+- `nested_loops`: a loop containing another loop (potential O(n^2)).
+- `linear_search_in_loop`: a linear search (contains/find/indexOf) inside a loop (potential O(n^2)).
+- `sort_in_loop`: a sort call inside a loop (potential O(n^2 log n)).
+- `string_concat_in_loop`: string concatenation inside a loop (potential O(n^2)).
 
 Each finding includes a file, a line, a detail, and a suggestion.
 

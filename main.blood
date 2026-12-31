@@ -29,6 +29,28 @@ fn scan_file(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
         _ => return
     }
     let lines = text.lines()
+    // collect variable names declared as Map/Set (for O(1) contains exclusion)
+    let mapset_vars: Set<str> = Set.new()
+    for mi in 0..lines.len() {
+        let ml = lines[mi].trim().clone()
+        if !ml.starts_with("let ") { continue }
+        if !(ml.contains("Map") || ml.contains("Set")) { continue }
+        if !(ml.contains("<") || ml.contains(".new()")) { continue }
+        let rest = ml[4..].trim().clone()
+        let toks = rest.split(" ")
+        let first = toks.get_cloned(0) ?? ""
+        let vname = first.clone()
+        let vnlen = vname.len()
+        if vnlen > 0 {
+            let last = vname.byte(vnlen - 1)
+            if last == 58 || last == 61 {
+                vname = vname[0..vnlen - 1].clone()
+            }
+        }
+        if vname.len() > 0 {
+            mapset_vars.insert(vname)
+        }
+    }
     // long file
     if lines.len() > MAX_FILE_LINES {
         findings.push(Finding {
@@ -106,6 +128,157 @@ fn scan_file(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
                 suggestion: "Split decision paths into smaller functions.",
                 line: start + 1,
             })
+        }
+    }
+
+    // time complexity: detect nested loops (potential O(n^2))
+    let nl_reported: Set<u64> = Set.new()
+    for k in 0..func_starts.len() {
+        let start = func_starts[k]
+        let end = if k + 1 < func_starts.len() { func_starts[k + 1] } else { lines.len() }
+        for i in start..end {
+            let li = lines[i].clone()
+            let trimi = li.trim().clone()
+            if !(trimi.starts_with("for ") || trimi.starts_with("while ") || trimi.starts_with("foreach ")) { continue }
+            let indi: u64 = 0
+            for c in li.chars() { if c == 32 { indi += 1 } else if c == 9 { indi += 4 } else { break } }
+            for j in (i + 1)..end {
+                let lj = lines[j].clone()
+                let trimj = lj.trim().clone()
+                if trimj.is_empty() { continue }
+                let indj: u64 = 0
+                for c in lj.chars() { if c == 32 { indj += 1 } else if c == 9 { indj += 4 } else { break } }
+                if indj <= indi { break }
+                if trimj.starts_with("for ") || trimj.starts_with("while ") || trimj.starts_with("foreach ") {
+                    if !nl_reported.contains(i + 1) {
+                        nl_reported.insert(i + 1)
+                        findings.push(Finding {
+                            id: "${path}:nested_loops:${i + 1}",
+                            file: path.clone(),
+                            kind: "nested_loops",
+                            detail: "loop inside loop (potential O(n^2))",
+                            suggestion: "Use a hash map or sort to reduce to O(n log n).",
+                            line: i + 1,
+                        })
+                    }
+                    break
+                }
+            }
+        }
+    }
+
+    // time complexity: linear search inside a loop (potential O(n^2) or O(n*m))
+    let ls_reported: Set<u64> = Set.new()
+    for k in 0..func_starts.len() {
+        let start = func_starts[k]
+        let end = if k + 1 < func_starts.len() { func_starts[k + 1] } else { lines.len() }
+        for i in start..end {
+            let li = lines[i].clone()
+            let trimi = li.trim().clone()
+            if !(trimi.starts_with("for ") || trimi.starts_with("while ") || trimi.starts_with("foreach ")) { continue }
+            let indi: u64 = 0
+            for c in li.chars() { if c == 32 { indi += 1 } else if c == 9 { indi += 4 } else { break } }
+            for j in (i + 1)..end {
+                let lj = lines[j].clone()
+                let trimj = lj.trim().clone()
+                if trimj.is_empty() { continue }
+                let indj: u64 = 0
+                for c in lj.chars() { if c == 32 { indj += 1 } else if c == 9 { indj += 4 } else { break } }
+                if indj <= indi { break }
+                let is_linear = trimj.contains(".find(") || trimj.contains(".indexOf(")
+                    || trimj.contains(".includes(") || trimj.contains(".index_of(") || trimj.contains(".binary_search(")
+                if trimj.contains(".contains(") {
+                    let on_mapset = false
+                    for mv in mapset_vars.items_view() {
+                        if trimj.contains("${mv}.contains(") { on_mapset = true }
+                    }
+                    if !on_mapset { is_linear = true }
+                }
+                if is_linear {
+                    if !ls_reported.contains(j + 1) {
+                        ls_reported.insert(j + 1)
+                        findings.push(Finding {
+                            id: "${path}:linear_search_in_loop:${j + 1}",
+                            file: path.clone(),
+                            kind: "linear_search_in_loop",
+                            detail: "linear search inside loop (potential O(n^2))",
+                            suggestion: "Use a hash map or set for O(1) lookup.",
+                            line: j + 1,
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    // time complexity: sort inside a loop (potential O(n^2 log n))
+    let sort_reported: Set<u64> = Set.new()
+    for k in 0..func_starts.len() {
+        let start = func_starts[k]
+        let end = if k + 1 < func_starts.len() { func_starts[k + 1] } else { lines.len() }
+        for i in start..end {
+            let li = lines[i].clone()
+            let trimi = li.trim().clone()
+            if !(trimi.starts_with("for ") || trimi.starts_with("while ") || trimi.starts_with("foreach ")) { continue }
+            let indi: u64 = 0
+            for c in li.chars() { if c == 32 { indi += 1 } else if c == 9 { indi += 4 } else { break } }
+            for j in (i + 1)..end {
+                let lj = lines[j].clone()
+                let trimj = lj.trim().clone()
+                if trimj.is_empty() { continue }
+                let indj: u64 = 0
+                for c in lj.chars() { if c == 32 { indj += 1 } else if c == 9 { indj += 4 } else { break } }
+                if indj <= indi { break }
+                if trimj.contains(".sort(") || trimj.contains(".sort_by(") || trimj.contains(" sort(")
+                    || trimj.contains("sorted(") { 
+                    if !sort_reported.contains(j + 1) {
+                        sort_reported.insert(j + 1)
+                        findings.push(Finding {
+                            id: "${path}:sort_in_loop:${j + 1}",
+                            file: path.clone(),
+                            kind: "sort_in_loop",
+                            detail: "sorting inside loop (potential O(n^2 log n))",
+                            suggestion: "Move the sort outside the loop or pre-sort once.",
+                            line: j + 1,
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    // time complexity: string concatenation in a loop (potential O(n^2))
+    let sc_reported: Set<u64> = Set.new()
+    for k in 0..func_starts.len() {
+        let start = func_starts[k]
+        let end = if k + 1 < func_starts.len() { func_starts[k + 1] } else { lines.len() }
+        for i in start..end {
+            let li = lines[i].clone()
+            let trimi = li.trim().clone()
+            if !(trimi.starts_with("for ") || trimi.starts_with("while ") || trimi.starts_with("foreach ")) { continue }
+            let indi: u64 = 0
+            for c in li.chars() { if c == 32 { indi += 1 } else if c == 9 { indi += 4 } else { break } }
+            for j in (i + 1)..end {
+                let lj = lines[j].clone()
+                let trimj = lj.trim().clone()
+                if trimj.is_empty() { continue }
+                let indj: u64 = 0
+                for c in lj.chars() { if c == 32 { indj += 1 } else if c == 9 { indj += 4 } else { break } }
+                if indj <= indi { break }
+                if trimj.contains("+= \"") || (trimj.contains("+=") && trimj.contains(".to_str()")) {
+                    if !sc_reported.contains(j + 1) {
+                        sc_reported.insert(j + 1)
+                        findings.push(Finding {
+                            id: "${path}:string_concat_in_loop:${j + 1}",
+                            file: path.clone(),
+                            kind: "string_concat_in_loop",
+                            detail: "string concatenation in loop (potential O(n^2))",
+                            suggestion: "Use a string builder or join.",
+                            line: j + 1,
+                        })
+                    }
+                }
+            }
         }
     }
 
