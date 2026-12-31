@@ -35,10 +35,11 @@ struct Location {
 
 @derive(std.Json)
 struct Group {
+    file: str,
     kind: str,
-    snippet: str,
     count: u64,
     locations: Vec<Location>,
+    snippets: Vec<str>,
 }
 
 const MAX_FILE_LINES: u64 = 500
@@ -907,26 +908,30 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std
         return 0
     }
     if group {
-        // group findings by (kind, snippet)
+        // group findings by (file, kind) so the AI can fix all issues of one type in one file in one pass
         let groups: Vec<Group> = []
         for f in out {
             let found = false
             for g in mut groups {
-                if g.kind == f.kind && g.snippet == f.snippet {
+                if g.file == f.file && g.kind == f.kind {
                     g.count += 1
                     g.locations.push(Location { file: f.file.clone(), line: f.line })
+                    let seen = false
+                    for sn in g.snippets.clone() {
+                        if sn == f.snippet { seen = true }
+                    }
+                    if !seen { g.snippets.push(f.snippet.clone()) }
                     found = true
                 }
             }
             if !found {
                 let locs: Vec<Location> = []
                 locs.push(Location { file: f.file.clone(), line: f.line })
-                groups.push(Group { kind: f.kind.clone(), snippet: f.snippet.clone(), count: 1, locations: locs })
+                let snips: Vec<str> = []
+                snips.push(f.snippet.clone())
+                groups.push(Group { file: f.file.clone(), kind: f.kind.clone(), count: 1, locations: locs, snippets: snips })
             }
         }
-        // sort groups by count desc (simple: leave as insertion order, but re-order by count via bubble)
-        let i: u64 = 0
-        // simple selection: not sorting; output as is
         let s = std.json.encode(groups)
         std.sys.Stdio.write_out(s)?
         std.sys.Stdio.write_out("\n")?
