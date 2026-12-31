@@ -2,6 +2,7 @@ namespace cx
 
 @derive(std.Json)
 struct Finding {
+    id: str,
     file: str,
     kind: str,
     detail: str,
@@ -31,6 +32,7 @@ fn scan_file(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
     // long file
     if lines.len() > MAX_FILE_LINES {
         findings.push(Finding {
+            id: "${path}:long_file:1",
             file: path.clone(),
             kind: "long_file",
             detail: "${lines.len()} lines (limit $MAX_FILE_LINES)",
@@ -53,6 +55,7 @@ fn scan_file(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
     }
     if maxnest > MAX_NEST {
         findings.push(Finding {
+            id: "${path}:deep_nesting:$maxline",
             file: path.clone(),
             kind: "deep_nesting",
             detail: "nesting level $maxnest (limit $MAX_NEST)",
@@ -75,6 +78,7 @@ fn scan_file(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
         let span = end - start
         if span > 60 {
             findings.push(Finding {
+                id: "${path}:long_function:${start + 1}",
                 file: path.clone(),
                 kind: "long_function",
                 detail: "function spans $span lines (limit 60)",
@@ -95,6 +99,7 @@ fn scan_file(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
         }
         if cc > 10 {
             findings.push(Finding {
+                id: "${path}:high_complexity:${start + 1}",
                 file: path.clone(),
                 kind: "high_complexity",
                 detail: "cyclomatic complexity $cc (limit 10)",
@@ -121,6 +126,7 @@ fn scan_file(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
         counts.for_each(|k, v| {
             if v >= 2 && !reported {
                 findings.push(Finding {
+                    id: "${path}:repeated_block:1",
                     file: path.clone(),
                     kind: "repeated_block",
                     detail: "a $DUP_WINDOW-line block repeats $v times",
@@ -151,7 +157,7 @@ fn scan_path(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
     }
 }
 
-pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let args = std.os.args()
     let root = if args.len() > 0 { args[0].clone() } else { ".".clone() }
     let findings: Vec<Finding> = []
@@ -159,4 +165,5 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.I
     let out = std.json.encode(findings)
     std.sys.Stdio.write_out(out)?
     std.sys.Stdio.write_out("\n")?
+    if findings.len() == 0 { 0 } else { 1 }
 }
