@@ -82,6 +82,26 @@ fn scan_file(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
                 line: start + 1,
             })
         }
+        // cyclomatic complexity: count decision points in the function
+        let cc: u64 = 1
+        for i in start..end {
+            let l = lines[i].clone()
+            if l.contains("if ") || l.contains("elif ") || l.contains("else if ") { cc += 1 }
+            if l.contains("while ") || l.contains("for ") || l.contains("foreach ") { cc += 1 }
+            if l.contains("match ") || l.contains("case ") || l.contains("switch ") { cc += 1 }
+            if l.contains("catch ") || l.contains("except ") { cc += 1 }
+            if l.contains("&&") || l.contains("||") { cc += 1 }
+            if l.contains("?") { cc += 1 }
+        }
+        if cc > 10 {
+            findings.push(Finding {
+                file: path.clone(),
+                kind: "high_complexity",
+                detail: "cyclomatic complexity $cc (limit 10)",
+                suggestion: "Split decision paths into smaller functions.",
+                line: start + 1,
+            })
+        }
     }
 
     // repeated blocks

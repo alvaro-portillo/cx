@@ -9,6 +9,7 @@ project and any language: the core checks are text-based.
 
 - `long_file`: files longer than 500 lines.
 - `long_function`: functions spanning more than 60 lines.
+- `high_complexity`: functions with cyclomatic complexity above 10.
 - `deep_nesting`: blocks nested more than 6 levels.
 - `repeated_block`: a 6-line block that appears more than once.
 
