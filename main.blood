@@ -326,75 +326,7 @@ fn check_functions(path: str, dependents: u64, lines: Vec<str>, func_starts: Vec
                 })
             }
         }
-        // dead code after return/break/continue
-        let base = indent_of(lines[start].clone())
-        let seen_terminal = false
-        let term_indent: u64 = 0
-        for i in start..end {
-            let l = lines[i].clone()
-            let ti = indent_of(l.clone())
-            let tr = l.trim().clone()
-            if tr.is_empty() { continue }
-            if seen_terminal && ti >= term_indent && !tr.starts_with("}") && !tr.starts_with(")") {
-                findings.push(Finding {
-                    id: "${path}:dead_code:${i + 1}",
-                    file: path.clone(),
-                    kind: "dead_code",
-                    severity: "medium",
-                    confidence: "high",
-                    function: "${start + 1}",
-                    dependents: dependents,
-                    detail: "code after return/break/continue is unreachable",
-                    suggestion: "Remove the unreachable code.",
-                    line: i + 1,
-                    snippet: lines[i].trim().clone(),
-                })
-                seen_terminal = false
-            }
-            if tr.starts_with("return") || tr.starts_with("break") || tr.starts_with("continue")
-                || tr.starts_with("throw") || tr.starts_with("raise") || tr.starts_with("panic") {
-                seen_terminal = true
-                term_indent = ti
-            } else if ti < term_indent {
-                seen_terminal = false
-            }
-        }
-        // magic numbers
-        let magic_reported: Set<u64> = Set.new()
-        for i in start..end {
-            let tl = lines[i].trim().clone()
-            if tl.starts_with("const ") || tl.starts_with("let ") { continue }
-            if tl.starts_with("//") || tl.starts_with("#") { continue }
-            // tokenize
-            let ext = lang_name_for_path(path)
-            let lx = syntax.start(ext)
-            // we need per-line lexer state; approximate with fresh lexer per line (numbers still lexed)
-            let spans: Vec<syntax.Span> = []
-            syntax.lex_line(mut lx, lines[i].clone(), mut spans)
-            for sp in spans {
-                if sp.tone is .Number {
-                    let numtxt = lines[i][sp.start..sp.end].clone()
-                    // only flag non-trivial (3+ digit) literals
-                    if numtxt.len() < 3 { continue }
-                    if !magic_reported.contains(i + 1) {
-                        magic_reported.insert(i + 1)
-                        findings.push(Finding {
-                            id: "${path}:magic_number:${i + 1}",
-                            file: path.clone(),
-                            kind: "magic_number",
-                            severity: "low",
-                            confidence: "medium",
-                            function: "${start + 1}",
-                            dependents: dependents,
-                            detail: "numeric literal '$numtxt' should be a named constant",
-                            suggestion: "Extract into a named constant.",
-                            line: i + 1,
-                            snippet: lines[i].trim().clone(),
-                        })
-                    }
-                }
-            }
-        }
+
     }
 }
 
