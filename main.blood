@@ -1,0 +1,114 @@
+namespace cx
+
+@derive(std.Json)
+struct Finding {
+    file: str,
+    kind: str,
+    detail: str,
+    line: u64,
+}
+
+const MAX_FILE_LINES: u64 = 500
+const MAX_NEST: u64 = 6
+const DUP_WINDOW: u64 = 6
+
+fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.lstat(path)?.kind is .Dir } catch { _ => false }
+}
+
+fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.lstat(path)?.kind is .File } catch { _ => false }
+}
+
+fn scan_file(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
+    let text = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        _ => return
+    }
+    let lines = text.lines()
+    // long file
+    if lines.len() > MAX_FILE_LINES {
+        findings.push(Finding {
+            file: path.clone(),
+            kind: "long_file",
+            detail: "${lines.len()} lines (limit $MAX_FILE_LINES)",
+            line: 1,
+        })
+    }
+    // deep nesting
+    let maxnest: u64 = 0
+    let maxline: u64 = 1
+    for i in 0..lines.len() {
+        let l = lines[i].clone()
+        let spaces: u64 = 0
+        for j in 0..l.len() {
+            let c = l.byte(j)
+            if c == 32 { spaces += 1 } else if c == 9 { spaces += 4 } else { break }
+        }
+        let level = spaces / 4
+        if level > maxnest { maxnest = level; maxline = i + 1 }
+    }
+    if maxnest > MAX_NEST {
+        findings.push(Finding {
+            file: path.clone(),
+            kind: "deep_nesting",
+            detail: "nesting level $maxnest (limit $MAX_NEST)",
+            line: maxline,
+        })
+    }
+    // repeated blocks
+    if lines.len() >= DUP_WINDOW {
+        let counts: Map<str, u64> = Map.new()
+        for i in 0..(lines.len() - DUP_WINDOW + 1) {
+            let key: str = ""
+            for j in 0..DUP_WINDOW {
+                if j > 0 { key.push("\\n") }
+                key.push(lines[i + j].clone())
+            }
+            let prev = match counts.lookup(key.clone()) { .Some(v) => v, .None => 0 }
+            counts.insert(key, prev + 1)
+        }
+        // report any window seen more than once
+        let reported = false
+        counts.for_each(|k, v| {
+            if v >= 2 && !reported {
+                findings.push(Finding {
+                    file: path.clone(),
+                    kind: "repeated_block",
+                    detail: "a $DUP_WINDOW-line block repeats $v times",
+                    line: 1,
+                })
+                reported = true
+            }
+        })
+    }
+}
+
+fn scan_path(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
+    if is_file(path) {
+        scan_file(path, mut findings)
+        return
+    }
+    if !is_dir(path) { return }
+    let entries = try {
+        std.sys.Fs.list(path)?
+    } catch {
+        _ => return
+    }
+    for e in entries {
+        if e.name.starts_with(".") { continue }
+        let full = std.path.join(path, e.name)
+        scan_path(full, mut findings)
+    }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let root = if args.len() > 0 { args[0].clone() } else { ".".clone() }
+    let findings: Vec<Finding> = []
+    scan_path(root, mut findings)
+    let out = std.json.encode(findings)
+    std.sys.Stdio.write_out(out)?
+    std.sys.Stdio.write_out("\\n")?
+}
