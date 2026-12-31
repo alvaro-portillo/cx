@@ -157,8 +157,7 @@ fn scan_path(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
-    let args = std.os.args()
+fn parse_args(args: Vec<str>) -> (str, str) {
     let root = ".".clone()
     let baseline_path = "".clone()
     let i: u64 = 0
@@ -174,21 +173,37 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std
         }
         i += 1
     }
-    // load baseline text (used to skip already-known findings)
-    let baseline_text = if baseline_path != "" {
-        try { std.sys.Fs.read_text(baseline_path)? } catch { _ => "" }
-    } else { "" }
-    let findings: Vec<Finding> = []
-    scan_path(root, mut findings)
-    // filter by baseline
-    let out_findings: Vec<Finding> = []
+    (root, baseline_path)
+}
+
+fn load_baseline(path: str) -> str needs { std.sys.Fs } {
+    if path == "" { return "".clone() }
+    try { std.sys.Fs.read_text(path)? } catch { _ => "".clone() }
+}
+
+fn filter_findings(findings: Vec<Finding>, baseline_text: str) -> Vec<Finding> {
+    let out: Vec<Finding> = []
     for f in findings {
         if !baseline_text.contains(f.id.clone()) {
-            out_findings.push(f.clone())
+            out.push(f.clone())
         }
     }
-    let out = std.json.encode(out_findings)
+    out
+}
+
+fn report(findings: Vec<Finding>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let out = std.json.encode(findings)
     std.sys.Stdio.write_out(out)?
     std.sys.Stdio.write_out("\n")?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let (root, baseline_path) = parse_args(args)
+    let baseline_text = load_baseline(baseline_path)
+    let findings: Vec<Finding> = []
+    scan_path(root, mut findings)
+    let out_findings = filter_findings(findings, baseline_text)
+    report(out_findings)?
     if out_findings.len() == 0 { 0 } else { 1 }
 }
