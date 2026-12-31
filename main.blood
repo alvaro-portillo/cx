@@ -5,6 +5,7 @@ struct Finding {
     file: str,
     kind: str,
     detail: str,
+    suggestion: str,
     line: u64,
 }
 
@@ -33,6 +34,7 @@ fn scan_file(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
             file: path.clone(),
             kind: "long_file",
             detail: "${lines.len()} lines (limit $MAX_FILE_LINES)",
+            suggestion: "Split into smaller modules or files.",
             line: 1,
         })
     }
@@ -54,9 +56,34 @@ fn scan_file(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
             file: path.clone(),
             kind: "deep_nesting",
             detail: "nesting level $maxnest (limit $MAX_NEST)",
+            suggestion: "Extract the inner block into a helper function.",
             line: maxline,
         })
     }
+    // long functions: find def-like lines and measure their span
+    let func_starts: Vec<u64> = []
+    for i in 0..lines.len() {
+        let l = lines[i].trim().clone()
+        if l.starts_with("fn ") || l.starts_with("def ") || l.starts_with("function ")
+            || l.starts_with("func ") || l.starts_with("sub ") || l.starts_with("proc ") {
+            func_starts.push(i)
+        }
+    }
+    for k in 0..func_starts.len() {
+        let start = func_starts[k]
+        let end = if k + 1 < func_starts.len() { func_starts[k + 1] } else { lines.len() }
+        let span = end - start
+        if span > 60 {
+            findings.push(Finding {
+                file: path.clone(),
+                kind: "long_function",
+                detail: "function spans $span lines (limit 60)",
+                suggestion: "Break it into smaller functions.",
+                line: start + 1,
+            })
+        }
+    }
+
     // repeated blocks
     if lines.len() >= DUP_WINDOW {
         let counts: Map<str, u64> = Map.new()
@@ -77,6 +104,7 @@ fn scan_file(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
                     file: path.clone(),
                     kind: "repeated_block",
                     detail: "a $DUP_WINDOW-line block repeats $v times",
+                    suggestion: "Extract the repeated block into one function.",
                     line: 1,
                 })
                 reported = true
@@ -110,5 +138,5 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.I
     scan_path(root, mut findings)
     let out = std.json.encode(findings)
     std.sys.Stdio.write_out(out)?
-    std.sys.Stdio.write_out("\\n")?
+    std.sys.Stdio.write_out("\n")?
 }
