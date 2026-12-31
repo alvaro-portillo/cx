@@ -319,6 +319,10 @@ fn scan_file(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
                     // scan inner body
                     let inner_ind = indj
                     let has_eq = false
+                    if inner_var.len() > 0 && (trimj.contains("${inner_var} ==") || trimj.contains("== ${inner_var}"))
+                        && trimj.contains("true") {
+                        has_eq = true
+                    }
                     for q in (j + 1)..end {
                         let lq = lines[q].clone()
                         let tq = lq.trim().clone()
