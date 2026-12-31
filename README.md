@@ -19,8 +19,10 @@ project and any language: the core checks are text-based.
 - `high_cognitive_complexity`: functions with cognitive complexity above 15.
 - `recursion`: functions that call themselves.
 
-Each finding includes a file, a line, a detail, a suggestion, and a severity
-(low, medium, or high).
+Each finding includes a file, a line, a detail, a suggestion, a severity
+(low, medium, or high), a confidence (how sure cx is), the containing
+function (for grouping), a dependents count (how many files reference this
+file), and a snippet of the source line.
 
 ## Exit codes
 
