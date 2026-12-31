@@ -21,6 +21,12 @@ struct KindCount {
     count: u64,
 }
 
+@derive(std.Json)
+struct FileCount {
+    file: str,
+    count: u64,
+}
+
 const MAX_FILE_LINES: u64 = 500
 const MAX_NEST: u64 = 6
 const DUP_WINDOW: u64 = 6
@@ -343,9 +349,25 @@ fn check_nested_loops(path: str, dependents: u64, lines: Vec<str>, func_starts: 
         let end = if k + 1 < func_starts.len() { func_starts[k + 1] } else { lines.len() }
         for i in start..end {
             let li = lines[i].clone()
+            let trimi = li.trim().clone()
             let ki = kw_lines[i].clone()
             if !(kw_contains(ki.clone(), "for") || kw_contains(ki.clone(), "while") || kw_contains(ki.clone(), "foreach")) { continue }
             let indi = indent_of(li.clone())
+            // extract outer loop variable (best effort)
+            let outer_var = "".clone()
+            if trimi.starts_with("for ") {
+                let rest = trimi[4..].trim().clone()
+                let toks = rest.split(" ")
+                let first = toks.get_cloned(0) ?? ""
+                // strip trailing punctuation
+                let fv = first.clone()
+                let flen = fv.len()
+                if flen > 0 {
+                    let last = fv.byte(flen - 1)
+                    if last == 40 || last == 58 || last == 61 { fv = fv[0..flen - 1].clone() }
+                }
+                outer_var = fv
+            }
             for j in (i + 1)..end {
                 let lj = lines[j].clone()
                 let trimj = lj.trim().clone()
@@ -354,7 +376,12 @@ fn check_nested_loops(path: str, dependents: u64, lines: Vec<str>, func_starts: 
                 if indj <= indi { break }
                 let kj = kw_lines[j].clone()
                 if kw_contains(kj.clone(), "for") || kw_contains(kj.clone(), "while") || kw_contains(kj.clone(), "foreach") {
-                    if !nl_reported.contains(i + 1) {
+                    // only flag when inner loop references outer loop variable (real O(n^2) signal)
+                    // or outer loop is a while (unknown var, keep conservative)
+                    let is_real = false
+                    if outer_var == "" { is_real = true }
+                    else if trimj.contains(outer_var.clone()) { is_real = true }
+                    if is_real && !nl_reported.contains(i + 1) {
                         nl_reported.insert(i + 1)
                         findings.push(Finding {
                             id: "${path}:nested_loops:${i + 1}",
@@ -394,8 +421,9 @@ fn check_linear_search(path: str, dependents: u64, lines: Vec<str>, func_starts:
                 let indj = indent_of(lj.clone())
                 if indj <= indi { break }
                 let is_lin = false
-                if trimj.contains(".find(") || trimj.contains(".indexOf(") || trimj.contains(".includes(")
-                    || trimj.contains(".index_of(") || trimj.contains(".binary_search(") {
+                if (trimj.contains(".find(") || trimj.contains(".indexOf(") || trimj.contains(".includes(")
+                    || trimj.contains(".index_of(") || trimj.contains(".binary_search("))
+                    && !trimj.contains("classList") && !trimj.contains(".str") && !trimj.contains(".text") {
                     let str_recv = false
                     for sv in str_vars.items_view() {
                         if trimj.contains("${sv}.find(") || trimj.contains("${sv}.indexOf(")
@@ -404,7 +432,7 @@ fn check_linear_search(path: str, dependents: u64, lines: Vec<str>, func_starts:
                     }
                     if !str_recv { is_lin = true }
                 }
-                if trimj.contains(".contains(") {
+                if trimj.contains(".contains(") && !trimj.contains("classList") && !trimj.contains("dataset") {
                     let on_mapset = false
                     let on_str = false
                     for mv in mapset_vars.items_view() {
@@ -729,13 +757,14 @@ fn scan_path(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
     }
 }
 
-fn parse_args(args: Vec<str>) -> (str, str, str, str, u64, bool) {
+fn parse_args(args: Vec<str>) -> (str, str, str, str, u64, bool, bool) {
     let root = ".".clone()
     let baseline_path = "".clone()
     let kind_filter = "".clone()
     let sev_filter = "".clone()
     let limit: u64 = 0
     let summary = false
+    let by_file = false
     let i: u64 = 0
     while i < args.len() {
         let a = args[i].clone()
@@ -771,12 +800,17 @@ fn parse_args(args: Vec<str>) -> (str, str, str, str, u64, bool) {
             i += 1
             continue
         }
+        if a == "--by-file" {
+            by_file = true
+            i += 1
+            continue
+        }
         if !a.starts_with("--") {
             root = a.clone()
         }
         i += 1
     }
-    (root, baseline_path, kind_filter, sev_filter, limit, summary)
+    (root, baseline_path, kind_filter, sev_filter, limit, summary, by_file)
 }
 
 fn load_baseline(path: str) -> str needs { std.sys.Fs } {
@@ -802,7 +836,7 @@ fn report(findings: Vec<Finding>) needs { std.sys.Stdio } fails { std.sys.IoErro
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let args = std.os.args()
-    let (root, baseline_path, kind_filter, sev_filter, limit, summary) = parse_args(args)
+    let (root, baseline_path, kind_filter, sev_filter, limit, summary, by_file) = parse_args(args)
     let baseline_text = load_baseline(baseline_path)
     let findings: Vec<Finding> = []
     scan_path(root, mut findings)
@@ -823,6 +857,21 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std
         out = trimmed
     }
     if summary {
+        if by_file {
+            let counts: Map<str, u64> = Map.new()
+            for f in out {
+                let prev = match counts.lookup(f.file.clone()) { .Some(v) => v, .None => 0 }
+                counts.insert(f.file.clone(), prev + 1)
+            }
+            let fc: Vec<FileCount> = []
+            counts.for_each(|k, v| {
+                fc.push(FileCount { file: k.clone(), count: v })
+            })
+            let s = std.json.encode(fc)
+            std.sys.Stdio.write_out(s)?
+            std.sys.Stdio.write_out("\n")?
+            return 0
+        }
         let counts: Map<str, u64> = Map.new()
         for f in out {
             let prev = match counts.lookup(f.kind.clone()) { .Some(v) => v, .None => 0 }
