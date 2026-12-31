@@ -27,6 +27,20 @@ struct FileCount {
     count: u64,
 }
 
+@derive(std.Json)
+struct Location {
+    file: str,
+    line: u64,
+}
+
+@derive(std.Json)
+struct Group {
+    kind: str,
+    snippet: str,
+    count: u64,
+    locations: Vec<Location>,
+}
+
 const MAX_FILE_LINES: u64 = 500
 const MAX_NEST: u64 = 6
 const DUP_WINDOW: u64 = 6
@@ -757,7 +771,7 @@ fn scan_path(path: str, mut findings: Vec<Finding>) needs { std.sys.Fs } {
     }
 }
 
-fn parse_args(args: Vec<str>) -> (str, str, str, str, u64, bool, bool) {
+fn parse_args(args: Vec<str>) -> (str, str, str, str, u64, bool, bool, bool) {
     let root = ".".clone()
     let baseline_path = "".clone()
     let kind_filter = "".clone()
@@ -765,6 +779,7 @@ fn parse_args(args: Vec<str>) -> (str, str, str, str, u64, bool, bool) {
     let limit: u64 = 0
     let summary = false
     let by_file = false
+    let group = false
     let i: u64 = 0
     while i < args.len() {
         let a = args[i].clone()
@@ -805,12 +820,17 @@ fn parse_args(args: Vec<str>) -> (str, str, str, str, u64, bool, bool) {
             i += 1
             continue
         }
+        if a == "--group" {
+            group = true
+            i += 1
+            continue
+        }
         if !a.starts_with("--") {
             root = a.clone()
         }
         i += 1
     }
-    (root, baseline_path, kind_filter, sev_filter, limit, summary, by_file)
+    (root, baseline_path, kind_filter, sev_filter, limit, summary, by_file, group)
 }
 
 fn load_baseline(path: str) -> str needs { std.sys.Fs } {
@@ -836,7 +856,7 @@ fn report(findings: Vec<Finding>) needs { std.sys.Stdio } fails { std.sys.IoErro
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let args = std.os.args()
-    let (root, baseline_path, kind_filter, sev_filter, limit, summary, by_file) = parse_args(args)
+    let (root, baseline_path, kind_filter, sev_filter, limit, summary, by_file, group) = parse_args(args)
     let baseline_text = load_baseline(baseline_path)
     let findings: Vec<Finding> = []
     scan_path(root, mut findings)
@@ -882,6 +902,32 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std
             kc.push(KindCount { kind: k.clone(), count: v })
         })
         let s = std.json.encode(kc)
+        std.sys.Stdio.write_out(s)?
+        std.sys.Stdio.write_out("\n")?
+        return 0
+    }
+    if group {
+        // group findings by (kind, snippet)
+        let groups: Vec<Group> = []
+        for f in out {
+            let found = false
+            for g in mut groups {
+                if g.kind == f.kind && g.snippet == f.snippet {
+                    g.count += 1
+                    g.locations.push(Location { file: f.file.clone(), line: f.line })
+                    found = true
+                }
+            }
+            if !found {
+                let locs: Vec<Location> = []
+                locs.push(Location { file: f.file.clone(), line: f.line })
+                groups.push(Group { kind: f.kind.clone(), snippet: f.snippet.clone(), count: 1, locations: locs })
+            }
+        }
+        // sort groups by count desc (simple: leave as insertion order, but re-order by count via bubble)
+        let i: u64 = 0
+        // simple selection: not sorting; output as is
+        let s = std.json.encode(groups)
         std.sys.Stdio.write_out(s)?
         std.sys.Stdio.write_out("\n")?
         return 0
